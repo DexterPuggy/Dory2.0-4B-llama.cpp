@@ -1,0 +1,77 @@
+name: Build Dory 2.0 llama.cpp (Windows x64 CUDA 12.4)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Commit or branch in shan18/llama.cpp"
+        required: true
+        default: "c7a2009584dce855eb7dece379010e89f1ceb521"
+
+jobs:
+  build-win-cuda:
+    runs-on: windows-2022
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout shan18/llama.cpp (Dory 2.0)
+        uses: actions/checkout@v4
+        with:
+          repository: shan18/llama.cpp
+          ref: ${{ inputs.ref || 'c7a2009584dce855eb7dece379010e89f1ceb521' }}
+
+      - name: Install CUDA Toolkit 12.4 (official llama.cpp action)
+        uses: ./.github/actions/windows-setup-cuda
+        with:
+          cuda_version: "12.4"
+          cuda_arch: "x64"
+
+      - name: Install Ninja
+        run: choco install ninja -y
+
+      - name: Configure and Build (Release, CUDA 12.4 + all CPU variants)
+        shell: cmd
+        env:
+          HF_UI_VERSION: b12110
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64
+          cmake -S . -B build -G "Ninja Multi-Config" ^
+            -DCMAKE_BUILD_TYPE=Release ^
+            -DGGML_BACKEND_DL=ON ^
+            -DGGML_NATIVE=OFF ^
+            -DGGML_CPU_ALL_VARIANTS=ON ^
+            -DGGML_CUDA=ON ^
+            -DGGML_CUDA_GRAPHS=ON ^
+            -DGGML_CUDA_CCCL_VERSION=v3.4.3 ^
+            -DLLAMA_BUILD_SERVER=ON ^
+            -DLLAMA_BUILD_TESTS=OFF ^
+            -DLLAMA_BUILD_EXAMPLES=OFF ^
+            -DLLAMA_BUILD_UI=OFF ^
+            -DLLAMA_USE_PREBUILT_UI=ON ^
+            -DLLAMA_CURL=OFF
+          set /A NINJA_JOBS=%NUMBER_OF_PROCESSORS%-1
+          cmake --build build --config Release -j %NINJA_JOBS%
+
+      - name: Package portable all-in-one ZIP (with CUDA 12.4 runtime DLLs)
+        shell: pwsh
+        run: |
+          $dist = ".\dist"
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+          Copy-Item ".\build\bin\Release\*.exe" $dist -Force
+          Copy-Item ".\build\bin\Release\*.dll" $dist -Force
+          foreach ($sub in @("bin", "bin\x64", "lib")) {
+            $src = Join-Path $env:CUDA_PATH $sub
+            if (Test-Path $src) {
+              Get-ChildItem $src -Include "cudart64_*.dll","cublas64_*.dll","cublasLt64_*.dll" -File -ErrorAction SilentlyContinue |
+                Copy-Item -Destination $dist -Force
+            }
+          }
+          Get-ChildItem $dist | Sort-Object Name | Format-Table Name, Length -AutoSize
+          7z a -tzip "llama-dory2-win-cuda12.4-x64.zip" "$dist\*"
+
+      - name: Upload ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: llama-dory2-win-cuda12.4-x64
+          path: llama-dory2-win-cuda12.4-x64.zip
+          retention-days: 30
