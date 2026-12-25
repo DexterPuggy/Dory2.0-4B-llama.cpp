@@ -1,4 +1,4 @@
-name: Build Dory 2.0 llama.cpp (Windows x64 CUDA 12.4)
+name: Build Dory 2.0 llama.cpp (RTX 4070 Win CUDA 12.4)
 
 on:
   workflow_dispatch:
@@ -11,11 +11,11 @@ on:
 jobs:
   build-win-cuda:
     runs-on: windows-2022
-    timeout-minutes: 90
+    timeout-minutes: 180
 
     steps:
       - name: Enable Git long paths on Windows
-        run: git config --system core.longpaths true
+        run: git config --global core.longpaths true
 
       - name: Checkout shan18/llama.cpp (Dory 2.0)
         uses: actions/checkout@v4
@@ -32,7 +32,7 @@ jobs:
       - name: Install Ninja
         run: choco install ninja -y
 
-      - name: Configure and Build (Release, CUDA 12.4 + all CPU variants)
+      - name: Configure and Build (RTX 4070 sm_89 only - fast!)
         shell: cmd
         env:
           HF_UI_VERSION: b12110
@@ -40,22 +40,23 @@ jobs:
           call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64
           cmake -S . -B build -G "Ninja Multi-Config" ^
             -DCMAKE_BUILD_TYPE=Release ^
-            -DGGML_BACKEND_DL=ON ^
             -DGGML_NATIVE=OFF ^
-            -DGGML_CPU_ALL_VARIANTS=ON ^
+            -DGGML_AVX2=ON ^
+            -DGGML_FMA=ON ^
+            -DGGML_F16C=ON ^
             -DGGML_CUDA=ON ^
             -DGGML_CUDA_GRAPHS=ON ^
             -DGGML_CUDA_CCCL_VERSION=v3.4.3 ^
+            -DCMAKE_CUDA_ARCHITECTURES="89-real" ^
             -DLLAMA_BUILD_SERVER=ON ^
             -DLLAMA_BUILD_TESTS=OFF ^
             -DLLAMA_BUILD_EXAMPLES=OFF ^
             -DLLAMA_BUILD_UI=OFF ^
             -DLLAMA_USE_PREBUILT_UI=ON ^
             -DLLAMA_CURL=OFF
-          set /A NINJA_JOBS=%NUMBER_OF_PROCESSORS%-1
-          cmake --build build --config Release -j %NINJA_JOBS%
+          cmake --build build --config Release -j %NUMBER_OF_PROCESSORS% --target llama-server
 
-      - name: Package portable all-in-one ZIP (with CUDA 12.4 runtime DLLs)
+      - name: Package portable RTX 4070 ZIP
         shell: pwsh
         run: |
           $dist = ".\dist"
@@ -69,12 +70,16 @@ jobs:
                 Copy-Item -Destination $dist -Force
             }
           }
+          $tpl = (Invoke-WebRequest -UseBasicParsing -Uri 'https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16/raw/main/chat_template.jinja').Content
+          $old = '{%- set args_value = args_value | tojson | safe if args_value is mapping or (args_value is sequence and args_value is not string) else args_value | string %}'
+          $new = '{%- set args_value = args_value | string if args_value is string else args_value | tojson | safe %}'
+          [System.IO.File]::WriteAllText((Join-Path (Resolve-Path $dist) "dory_chat_template.jinja"), $tpl.Replace($old, $new), (New-Object System.Text.UTF8Encoding($false)))
           Get-ChildItem $dist | Sort-Object Name | Format-Table Name, Length -AutoSize
-          7z a -tzip "llama-dory2-win-cuda12.4-x64.zip" "$dist\*"
+          7z a -tzip "llama-dory2-rtx4070-win-cuda12.4.zip" "$dist\*"
 
       - name: Upload ZIP artifact
         uses: actions/upload-artifact@v4
         with:
-          name: llama-dory2-win-cuda12.4-x64
-          path: llama-dory2-win-cuda12.4-x64.zip
+          name: llama-dory2-rtx4070-win-cuda12.4
+          path: llama-dory2-rtx4070-win-cuda12.4.zip
           retention-days: 30
